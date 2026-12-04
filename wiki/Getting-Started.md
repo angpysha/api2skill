@@ -7,8 +7,11 @@
 ## Install
 
 ```bash
+uv tool install api2skill          # Native AOT binary from PyPI, no .NET needed
 dotnet tool install --global api2skill
 ```
+
+See the README's Install section for supported platforms and the pre-release flag.
 
 Or build from source:
 

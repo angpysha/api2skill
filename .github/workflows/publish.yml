@@ -4,11 +4,24 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  # Dry run of the PyPI wheels (build + smoke test, no upload) from any branch or PR
+  # that touches packaging. NuGet and PyPI uploads only ever run for a version tag.
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/publish.yml'
+      - 'scripts/build_wheel.py'
+      - 'scripts/ci/**'
+      - 'pypi/**'
+      - 'src/Api2Skill/Api2Skill.csproj'
 
 # Native AOT tool packages: one nupkg per RID, built on a matching OS, then a small
 # pointer package. `dotnet tool install -g api2skill` stays the install command.
 # win-x64 / win-arm64 / osx-arm64 are native. `any` is the managed fallback for
 # every other platform. Publish RID packages before the pointer package.
+#
+# PyPI (`uv tool install api2skill`): one wheel per platform wrapping the same AOT binary
+# (build-wheels), uploaded with Trusted Publishing from the `pypi` environment.
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -34,6 +47,7 @@ jobs:
 
   pack-native:
     needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +107,7 @@ jobs:
 
   pack-portable:
     needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,6 +137,7 @@ jobs:
 
   publish:
     needs: [pack-native, pack-portable]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write  # needed to create a GitHub Release
@@ -189,3 +205,126 @@ jobs:
             rid-nupkgs/*.nupkg
             pointer-nupkg/*.nupkg
           generate_release_notes: true
+
+  build-wheels:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # smoke: run the installed wheel on the runner itself (native arch only).
+          - { os: windows-latest,   rid: win-x64,     smoke: host }
+          - { os: windows-latest,   rid: win-arm64,   smoke: none }
+          - { os: macos-latest,     rid: osx-arm64,   smoke: host }
+          - { os: macos-latest,     rid: osx-x64,     smoke: none }
+          - { os: ubuntu-latest,    rid: linux-x64,   smoke: docker }
+          - { os: ubuntu-24.04-arm, rid: linux-arm64, smoke: docker }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/Api2Skill/Api2Skill.csproj)"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Setup .NET
+        if: runner.os != 'Linux'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.x'
+
+      - name: Publish Native AOT (Windows / macOS)
+        if: runner.os != 'Linux'
+        run: |
+          dotnet publish src/Api2Skill/Api2Skill.csproj \
+            --configuration Release \
+            -r '${{ matrix.rid }}' \
+            -p:PublishAot=true \
+            -p:DebugType=none \
+            -p:DebugSymbols=false \
+            -p:NativeDebugSymbols=false \
+            -o 'out/${{ matrix.rid }}'
+
+      - name: Publish Native AOT (Linux, in ubuntu:22.04 for an older glibc)
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+            ubuntu:22.04 bash scripts/ci/linux-aot-publish.sh '${{ matrix.rid }}' 'out/${{ matrix.rid }}'
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Build wheel
+        run: |
+          uv run --no-project --with packaging python scripts/build_wheel.py \
+            --rid '${{ matrix.rid }}' \
+            --publish-dir 'out/${{ matrix.rid }}' \
+            --version '${{ steps.version.outputs.version }}' \
+            --out dist
+
+      - name: Smoke test (runner)
+        if: matrix.smoke == 'host'
+        run: |
+          set -euo pipefail
+          # Explicit bin dir: ~/.local/bin is not on PATH on every runner image.
+          export UV_TOOL_BIN_DIR="$RUNNER_TEMP/uv-bin"
+          uv tool install dist/*.whl
+          "$UV_TOOL_BIN_DIR/api2skill" --version
+          "$UV_TOOL_BIN_DIR/api2skill" install-creator --target "$RUNNER_TEMP/skills" < /dev/null
+          test -f "$RUNNER_TEMP/skills/api2skill-creator/SKILL.md"
+
+      - name: Smoke test (bare Debian 12)
+        if: matrix.smoke == 'docker'
+        run: |
+          # --version and install-creator need nothing beyond glibc (no ICU, no .NET).
+          # HTTPS spec fetching uses the system OpenSSL, so install libssl3 for generate.
+          docker run --rm -v "$PWD/dist:/dist:ro" ghcr.io/astral-sh/uv:bookworm-slim bash -euo pipefail -c '
+            uv tool install /dist/*.whl
+            export PATH="$HOME/.local/bin:$PATH"
+            api2skill --version
+            api2skill install-creator --target /tmp/skills < /dev/null
+            test -f /tmp/skills/api2skill-creator/SKILL.md
+            apt-get update -qq && apt-get install -y -qq libssl3 ca-certificates > /dev/null
+            api2skill generate https://petstore3.swagger.io/api/v3/openapi.json --script py -o /tmp/pet
+            test -f /tmp/pet/SKILL.md
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.rid }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  publish-pypi:
+    needs: build-wheels
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: pypi  # must match the Trusted Publisher configured on PyPI
+    permissions:
+      id-token: write  # PyPI Trusted Publishing (OIDC)
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+
+      - name: Check wheel count
+        run: |
+          ls -l dist
+          test "$(find dist -name '*.whl' | wc -l)" -eq 6
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true

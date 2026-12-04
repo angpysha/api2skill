@@ -40,7 +40,20 @@ OpenAPI spec anyway. api2skill automates that derivation.
 
 ## Install
 
-Requires the **.NET 10 SDK**.
+With **uv** (Native AOT binary from PyPI, no .NET needed):
+
+```bash
+uv tool install api2skill
+```
+
+or run once without installing: `uvx api2skill --help`. While only pre-releases are
+published, add `--prerelease allow`. Wheels exist for Windows x64/arm64, macOS
+arm64/x64 (12+) and Linux x64/arm64 (glibc 2.34+: Ubuntu 22.04, Debian 12, RHEL 9 or
+newer). On Linux, fetching a spec over HTTPS uses the system OpenSSL (`libssl3`).
+The generated skill's `cs`/`fsx`/`csx` dispatchers still need .NET to run; use
+`--script py` for a skill that runs with Python alone.
+
+With the **.NET 10 SDK**:
 
 ```bash
 dotnet tool install --global api2skill
