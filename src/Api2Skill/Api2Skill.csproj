@@ -14,9 +14,13 @@
     <PackageId>api2skill</PackageId>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>api2skill</ToolCommandName>
-    <Version>0.7.1</Version>
+    <!-- Semicolon-separated here so MSBuild splits it into one RuntimeIdentifierPackage
+         per RID. Passing the same list via -p: collapses it into a single identifier. -->
+    <ToolPackageRuntimeIdentifiers>win-x64;win-arm64;osx-arm64;any</ToolPackageRuntimeIdentifiers>
+    <Version>0.8.0-pre3</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Authors>angpysha</Authors>
-    <Description>Converts an OpenAPI/Swagger document into a self-contained Claude Agent Skill (SKILL.md + a runnable .cs/.fsx/.csx dispatcher + reference docs + a secrets scaffold) so an existing REST API becomes something Claude can call correctly, with authentication.</Description>
+    <Description>Converts an OpenAPI/Swagger document into a self-contained Claude Agent Skill (SKILL.md + a runnable .cs/.fsx/.csx/.py dispatcher + reference docs + a secrets scaffold) so an existing REST API becomes something Claude can call correctly, with authentication.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/angpysha/api2skill</PackageProjectUrl>
     <RepositoryUrl>https://github.com/angpysha/api2skill</RepositoryUrl>
@@ -30,8 +34,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.OpenApi" Version="3.8.0" />
-    <PackageReference Include="Microsoft.OpenApi.YamlReader" Version="3.8.0" />
+    <PackageReference Include="Microsoft.OpenApi" Version="3.11.0" />
+    <PackageReference Include="Microsoft.OpenApi.YamlReader" Version="3.11.0" />
     <PackageReference Include="System.CommandLine" Version="2.0.9" />
   </ItemGroup>
 
@@ -52,5 +56,15 @@
          instead of spawning a subprocess per scenario. -->
     <InternalsVisibleTo Include="Api2Skill.Tests" />
   </ItemGroup>
+
+  <!-- The Apple linker writes api2skill.dSYM into the publish directory. PackTool globs that
+       directory, so delete the bundle before the tool nupkg is built. -->
+  <Target Name="RemoveNativeDebugSymbolsFromToolPackage" BeforeTargets="PackTool" Condition="'$(PublishAot)' == 'true'">
+    <RemoveDir Directories="$(PublishDir)$(AssemblyName).dSYM" />
+    <ItemGroup>
+      <_AotPdb Include="$(PublishDir)**/*.pdb" />
+    </ItemGroup>
+    <Delete Files="@(_AotPdb)" />
+  </Target>
 
 </Project>
