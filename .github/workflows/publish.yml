@@ -253,6 +253,7 @@ jobs:
             -p:DebugType=none \
             -p:DebugSymbols=false \
             -p:NativeDebugSymbols=false \
+            -p:Version='${{ steps.version.outputs.version }}' \
             -o 'out/${{ matrix.rid }}'
 
       - name: Publish Native AOT (Linux, in ubuntu:22.04 for an older glibc)
@@ -260,7 +261,8 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src" -w /src \
             -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
-            ubuntu:22.04 bash scripts/ci/linux-aot-publish.sh '${{ matrix.rid }}' 'out/${{ matrix.rid }}'
+            ubuntu:22.04 bash scripts/ci/linux-aot-publish.sh \
+            '${{ matrix.rid }}' 'out/${{ matrix.rid }}' '${{ steps.version.outputs.version }}'
 
       - uses: astral-sh/setup-uv@v6
 
@@ -279,7 +281,8 @@ jobs:
           # Explicit bin dir: ~/.local/bin is not on PATH on every runner image.
           export UV_TOOL_BIN_DIR="$RUNNER_TEMP/uv-bin"
           uv tool install dist/*.whl
-          "$UV_TOOL_BIN_DIR/api2skill" --version
+          actual="$("$UV_TOOL_BIN_DIR/api2skill" --version | tr -d '\r')"
+          test "$actual" = '${{ steps.version.outputs.version }}' || { echo "binary reports $actual"; exit 1; }
           "$UV_TOOL_BIN_DIR/api2skill" install-creator --target "$RUNNER_TEMP/skills" < /dev/null
           test -f "$RUNNER_TEMP/skills/api2skill-creator/SKILL.md"
 
@@ -288,10 +291,11 @@ jobs:
         run: |
           # --version and install-creator need nothing beyond glibc (no ICU, no .NET).
           # HTTPS spec fetching uses the system OpenSSL, so install libssl3 for generate.
-          docker run --rm -v "$PWD/dist:/dist:ro" ghcr.io/astral-sh/uv:bookworm-slim bash -euo pipefail -c '
+          docker run --rm -v "$PWD/dist:/dist:ro" -e EXPECTED='${{ steps.version.outputs.version }}' \
+            ghcr.io/astral-sh/uv:bookworm-slim bash -euo pipefail -c '
             uv tool install /dist/*.whl
             export PATH="$HOME/.local/bin:$PATH"
-            api2skill --version
+            test "$(api2skill --version)" = "$EXPECTED"
             api2skill install-creator --target /tmp/skills < /dev/null
             test -f /tmp/skills/api2skill-creator/SKILL.md
             apt-get update -qq && apt-get install -y -qq libssl3 ca-certificates > /dev/null

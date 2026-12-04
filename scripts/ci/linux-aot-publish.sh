@@ -3,7 +3,7 @@
 # older glibc (it ends up needing GLIBC_2.34: Ubuntu 22.04+, Debian 12+, RHEL 9+).
 #
 #   docker run --rm -v "$PWD:/src" -w /src ubuntu:22.04 \
-#     bash scripts/ci/linux-aot-publish.sh linux-x64 out/linux-x64
+#     bash scripts/ci/linux-aot-publish.sh linux-x64 out/linux-x64 0.8.0
 #
 # InvariantGlobalization: Linux AOT otherwise aborts at start-up when libicu is missing
 # (slim containers, minimal servers). The tool does not need culture-specific data.
@@ -11,6 +11,7 @@ set -euo pipefail
 
 rid="$1"
 out="$2"
+version="$3"
 
 export DEBIAN_FRONTEND=noninteractive DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
 apt-get update -qq
@@ -25,6 +26,7 @@ dotnet publish src/Api2Skill/Api2Skill.csproj \
   -p:InvariantGlobalization=true \
   -p:DebugType=none \
   -p:DebugSymbols=false \
+  -p:Version="$version" \
   -o "$out"
 
 # The container runs as root; hand the output back to the runner user.
